@@ -7,7 +7,7 @@
 # that one waits out the timer of the `clock` environment before it gets a runner. The wait takes
 # no runner. The schedule stays as the restart, for a run that died before its last step.
 # Both environments are repository settings (docs/BLOCKS.md, The job): `clock` has a wait timer
-# of five minutes, the shortest step a schedule may ask for, `now` has no rules.
+# of one minute, the shortest a timer takes, `now` has no rules.
 name: build-blocks
 
 on:
@@ -147,15 +147,18 @@ jobs:
 
       # A run that is not over yet goes on with the clock itself: one from the schedule or one
       # started by hand waits behind this one. Runs after a failure too, and after a cancel:
-      # to stop the clock, disable the workflow.
+      # to stop the clock, disable the workflow. A run older than an hour is not counted: no live
+      # one gets that old (45 minutes of job, 1 of clock), but GitHub may leave one queued for
+      # good, neither cancelable nor deletable, and it held the clock from 2026-12-07 to 12-09.
       - name: Start the next run
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for try in 1 2 3 4 5; do
-            others=$(gh run list -R "$GITHUB_REPOSITORY" -w build-blocks.yml -L 20 --json databaseId,status \
-              --jq "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID)] | length") || others=
+            others=$(gh run list -R "$GITHUB_REPOSITORY" -w build-blocks.yml -L 20 --json databaseId,status,createdAt \
+              --jq "[.[] | select(.status != \"completed\" and .databaseId != $GITHUB_RUN_ID
+                and (.createdAt | fromdate) > now - 3600)] | length") || others=
             if [ -n "$others" ] && [ "$others" -gt 0 ]; then
               echo "$others more on the way, the clock is theirs"
               exit 0
