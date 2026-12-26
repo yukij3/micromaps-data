@@ -12,7 +12,8 @@ command line and those in $BLOCK_IDS. It writes blocks/<id>/ and lists what it d
 --pending file, which stays outside the repository. blocks/index.json holds the commit of each
 block, so it is written afterwards by the third form (web/workflows/build-blocks.yml, published
 to the data repository). --poll prints the ids to build, or "-" when there is nothing to build
-but requests to save in the index, or nothing. --linger prints the ids that came while it waited.
+but requests to save in the index, or nothing. --linger does the same after waiting. Pass the
+same --plan file to the poll and the build to use one queue snapshot for the whole round.
 
 Whoever can reach the public topic can write to the queue: a message is only ever compared with
 pipeline.blocks.parse(), and it is logged through repr(). What this script sends to ntfy holds
@@ -462,7 +463,7 @@ def notify(pending, wait_s=LIVE_WAIT_S, pause=6):
 
 def linger(seconds, index, url=None):
     """Wait up to `seconds` for a request the index has no answer for. People ask for blocks in
-    twos and threes, and the next scheduled run may be an hour away. True if one came."""
+    twos and threes, and the next scheduled run may be an hour away. Return the id itself."""
     end = time.time() + seconds
     since = int(time.time())
     url = url or NTFY + QUEUE_TOPIC + "/json?since=%d"
@@ -477,11 +478,11 @@ def linger(seconds, index, url=None):
                         break
                     for text in parse_queue(line):
                         if waiting([text], dict(index, q={})):
-                            return True
+                            return text
         except (OSError, ValueError) as ex:
             log("queue stream: %s" % ex)
         time.sleep(min(15, max(0, end - time.time())))
-    return False
+    return None
 
 
 def main(argv=None):
@@ -489,6 +490,7 @@ def main(argv=None):
     ap.add_argument("ids", nargs="*", help="block ids, on top of the queue")
     ap.add_argument("--repo", help="checkout of the data repository")
     ap.add_argument("--poll", action="store_true", help="print the ids waiting and stop")
+    ap.add_argument("--plan", help="round file written by --poll or --linger and read by --pending")
     ap.add_argument("--pending", help="file for what a build did")
     ap.add_argument("--apply", metavar="PENDING", help="write a --pending file into blocks/index.json")
     ap.add_argument("--commit", help="short commit of the packs, with --apply")
@@ -520,19 +522,38 @@ def main(argv=None):
     explicit = list(a.ids) + re.split(r"[\s,]+", os.environ.get("BLOCK_IDS", "").strip())
     explicit = [t for t in explicit if t]
     index = load_index(a.repo) if a.repo else fetch_index()
-    texts = explicit + (read_queue() if not a.no_queue else [])
-    ids = choose(texts, index, day, a.max_run, a.max_day, explicit)
-    if a.linger is not None:
-        # what failed a minute ago waits for the next scheduled run, not for the next round of this one
-        again = failed_today(index, day)
-        ids = [i for i in ids if i not in again]
-        if not ids and linger(a.linger, index):
-            ids = [i for i in choose(read_queue(), index, day, a.max_run, a.max_day) if i not in again]
-        print(",".join(ids))
-        return
+    if a.plan and not poll:
+        with open(a.plan, encoding="utf-8") as f:
+            plan = json.load(f)
+        texts = plan["q"]
+    else:
+        texts = explicit + (read_queue() if not a.no_queue else [])
     if poll:
-        print(",".join(ids) if ids else "-" if unsaved(texts, index) else "")
+        # Failed blocks wait for the next run, not the next round of this one.
+        defer = failed_today(index, day) if a.linger is not None else {}
+
+        def select():
+            ids = [i for i in choose(texts, index, day, a.max_run, a.max_day, explicit) if i not in defer]
+            save = not ids and any(i not in defer for i in unsaved(texts, index))
+            return ids, save
+
+        ids, save = select()
+        if a.linger is not None and not a.no_queue and not (ids or save):
+            arrived = linger(a.linger, index)
+            if arrived:
+                # Keep the stream event even if it is missing from the next poll.
+                texts.append(arrived)
+                ids, save = select()
+        if a.plan:
+            # Keep ids over budget too, even when the only work this round is saving the queue.
+            with open(a.plan, "w", encoding="utf-8") as f:
+                json.dump({"ids": ids, "q": waiting(texts, index)}, f)
+        print("-" if save else ",".join(ids))
         return
+    ids = choose(texts, index, day, a.max_run, a.max_day, explicit)
+    if a.plan:
+        # Recheck the grid, index and limits above, but never add back ids deferred by --linger.
+        ids = [i for i in ids if i in plan["ids"]]
     if ids:
         status(w=ids)
     if a.work:

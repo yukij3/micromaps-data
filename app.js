@@ -34,7 +34,7 @@
       check: "Check now", checking: "Checking", notify: "Notify me when it is ready", zoom: "Zoom in to this block", to10: "Switch to 10 km", to20: "Try 20 km",
       other: "Search another place", retry: "Try again", list: "Checking the list",
     },
-    requestFailed: "The request did not go through. Send the block id by mail instead.",
+    requestFailed: "Could not confirm the request. Try again or email the block id for a manual build.",
     requestMail: "Mail the block id",
     requestReady: "Your block {id} is ready.",
     requestRefused: "Your block {id} could not be built: {why}.",
@@ -1066,7 +1066,12 @@
     }
     const first = Math.min(...Object.keys(requests).filter(waits).map(id => requests[id]));
     const since = Math.floor(Math.max(first, Date.now() - 12 * 3600000) / 1000);
-    live = new EventSource(STATUS + "?since=" + since);
+    try {
+      live = new EventSource(STATUS + "?since=" + since);
+    } catch (e) {
+      // Live updates are optional. The page still checks the index on a timer.
+      return;
+    }
     live.onmessage = e => {
       try {
         const m = JSON.parse(e.data);
@@ -1147,23 +1152,28 @@
       return;
     }
     sending = true;
+    $("flash").hidden = true;
     render();
+    let accepted = false;
     try {
       const r = await timedFetch(NTFY, { method: "POST", body: id });
-      if (!r.ok) {
-        throw new Error("status " + r.status);
-      }
-      requests[id] = Date.now();
-      store.set("mm.requests", requests);
-      delete failed[id];
-      renderRequests();
-      listen();
+      accepted = r.ok;
     } catch (e) {
-      const body = encodeURIComponent(id);
-      flash(T.requestFailed, { label: T.requestMail, href: "mailto:" + MAIL + "?subject=microMAPS%20block%20request&body=" + body });
+      // A timeout does not tell us whether the queue received the request.
     }
     sending = false;
+    if (!accepted) {
+      const body = encodeURIComponent(id);
+      flash(T.requestFailed, { label: T.requestMail, href: "mailto:" + MAIL + "?subject=microMAPS%20block%20request&body=" + body });
+      render();
+      return;
+    }
+    requests[id] = Date.now();
+    store.set("mm.requests", requests);
+    delete failed[id];
     render();
+    renderRequests();
+    listen();
   }
 
   /* ---------- plates ---------- */
