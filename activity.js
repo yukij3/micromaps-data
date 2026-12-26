@@ -764,7 +764,14 @@
       return;
     }
     const since = feed.last || "12h";
-    es = new EventSource(STREAM + "/sse?since=" + encodeURIComponent(since));
+    try {
+      es = new EventSource(STREAM + "/sse?since=" + encodeURIComponent(since));
+    } catch (e) {
+      // Some browsers expose EventSource but block opening the stream.
+      streaming = false;
+      poll();
+      return;
+    }
     es.onopen = () => {
       openedAt = Date.now();
       soon();

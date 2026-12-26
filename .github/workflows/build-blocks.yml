@@ -53,7 +53,7 @@ jobs:
         id: poll
         run: |
           # on its own line: inside echo a crash would read as an empty queue
-          ids=$(python3 builder/scripts/build_blocks.py --poll --repo . $LIMITS)
+          ids=$(python3 builder/scripts/build_blocks.py --poll --repo . --plan "$RUNNER_TEMP/plan.json" $LIMITS)
           echo "ids=$ids" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v7
@@ -125,7 +125,7 @@ jobs:
           round=1
           while :; do
             pending="$RUNNER_TEMP/pending-$round.json"
-            python3 $build --repo . --pending "$pending" --raw "$RUNNER_TEMP/raw" $LIMITS
+            python3 $build --repo . --pending "$pending" --plan "$RUNNER_TEMP/plan.json" --raw "$RUNNER_TEMP/raw" $LIMITS
             publish_packs
             publish_index "$pending"
             # a push made with GITHUB_TOKEN may not start a Pages build by itself
@@ -139,7 +139,7 @@ jobs:
             round=$((round + 1))
             # the ids given by hand were for the first round
             export BLOCK_IDS=
-            more=$(python3 $build --linger "$LINGER_S" --repo . $LIMITS)
+            more=$(python3 $build --linger "$LINGER_S" --repo . --plan "$RUNNER_TEMP/plan.json" $LIMITS)
             if [ -z "$more" ]; then
               break
             fi
