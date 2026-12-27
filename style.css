@@ -177,6 +177,7 @@ body.open #peek { padding-bottom: 12px; }
   background: var(--paper); color: var(--ink); font-weight: 600; text-align: center; line-height: 1.3; cursor: pointer;
   -webkit-appearance: none; appearance: none;
 }
+#requestIssue { text-decoration: none; }
 .btn.primary { background: var(--ink); color: var(--paper); width: 100%; }
 .btn:active { background: var(--ink); color: var(--paper); }
 .btn.primary:active { background: var(--paper); color: var(--ink); }

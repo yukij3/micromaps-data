@@ -34,8 +34,10 @@
       check: "Check now", checking: "Checking", notify: "Notify me when it is ready", zoom: "Zoom in to this block", to10: "Switch to 10 km", to20: "Try 20 km",
       other: "Search another place", retry: "Try again", list: "Checking the list",
     },
-    requestFailed: "Could not confirm the request. Try again or email the block id for a manual build.",
-    requestMail: "Mail the block id",
+    requestFailed: "The queue did not confirm receipt. Retry, or submit a public GitHub issue. Your GitHub name and the block ID will be visible.",
+    requestGitHub: "Request via GitHub",
+    issueNote: "Submit the prefilled issue to queue this block automatically. GitHub sign-in is required; your GitHub name and the block ID will be public.",
+    requestLimited: "Request limit reached. Please try again later.",
     requestReady: "Your block {id} is ready.",
     requestRefused: "Your block {id} could not be built: {why}.",
     show: "Show it",
@@ -66,13 +68,14 @@
 
   const INDEX_URL = "blocks/index.json";
   const CATALOG_URL = "catalog.json";
-  const NTFY = "https://ntfy.sh/micromaps-blocks-v1";
+  // Trusted site configuration, never a URL supplied by the visitor.
+  const relay = document.querySelector('meta[name="micromaps-request-endpoint"]')?.content || "";
+  const REQUEST_ENDPOINT = /^https:\/\//.test(relay) ? relay : "";
   // what the builder says back (docs/BLOCKS.md, Notices): hints only, the block list decides
   const STATUS = "https://ntfy.sh/micromaps-status-v1/sse";
   const NOTICE_TOPIC = "micromaps-";      // + block id: one message when that block has its answer
   const NOMINATIM = "https://nominatim.openstreetmap.org/search";
   const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-  const MAIL = "trdimads@gmail.com";
   const HOME = [67.62, 33.72];
 
   const RECHECK_MS = 120000;
@@ -242,6 +245,7 @@
   let lastCheck = 0;
   let checking = false;
   let sending = false;
+  let watchIssueUntil = 0; // opening a form is not a queued request; only recheck the index
   let open = false;
   let wide = wideQuery.matches;
   let requests = store.get("mm.requests", {});
@@ -344,6 +348,8 @@
 
   function render() {
     const id = cur;
+    $("requestIssue").hidden = true;
+    $("act").hidden = false;
     const st = stateOf(id);
     const lowZoom = map.getZoom() < PICK_ZOOM;
     const asked = requests[id];
@@ -397,6 +403,13 @@
         setAct(T.act.sending, null, true);
       } else if (lowZoom) {
         setAct(T.act.zoom, () => select(id));
+      } else if (!REQUEST_ENDPOINT) {
+        note = T.issueNote;
+        $("act").hidden = true;
+        const link = $("requestIssue");
+        link.href = issueLink(id);
+        link.onclick = watchIssue;
+        link.hidden = false;
       } else {
         setAct(T.act.request, () => sendRequest(id));
       }
@@ -1022,7 +1035,7 @@
 
   setInterval(() => {
     // in the background too when a notice was asked for: the live line below may be cut
-    if (hasWaiting() && (!document.hidden || (canNotify() && Notification.permission === "granted"))) {
+    if ((hasWaiting() || Date.now() < watchIssueUntil) && (!document.hidden || (canNotify() && Notification.permission === "granted"))) {
       loadIndex();
     }
   }, RECHECK_MS);
@@ -1032,7 +1045,7 @@
       return;
     }
     document.title = TITLE;
-    if (hasWaiting() && Date.now() - lastCheck > RETURN_GAP_MS) {
+    if ((hasWaiting() || Date.now() < watchIssueUntil) && Date.now() - lastCheck > RETURN_GAP_MS) {
       loadIndex();
     }
   }
@@ -1147,24 +1160,37 @@
 
   /* ---------- requests ---------- */
 
+  function issueLink(id) {
+    const u = new URL("https://github.com/yukij3/micromaps-data/issues/new");
+    u.searchParams.set("title", "microMAPS block: " + id);
+    u.searchParams.set("body", "Please build this map block. The queue reads its ID from the title.");
+    return u.href;
+  }
+  function watchIssue() { watchIssueUntil = Date.now() + 30 * 60000; }
   async function sendRequest(id) {
-    if (sending) {
+    if (sending || !REQUEST_ENDPOINT || !Blocks.parse(id)) {
       return;
     }
     sending = true;
     $("flash").hidden = true;
     render();
-    let accepted = false;
+    let accepted = false, limited = false;
     try {
-      const r = await timedFetch(NTFY, { method: "POST", body: id });
-      accepted = r.ok;
+      const r = await timedFetch(REQUEST_ENDPOINT, { method: "POST", body: id, credentials: "omit",
+        redirect: "error", referrerPolicy: "no-referrer" });
+      limited = r.status === 429;
+      accepted = r.status === 202 && await r.text() === id;
     } catch (e) {
       // A timeout does not tell us whether the queue received the request.
     }
     sending = false;
     if (!accepted) {
-      const body = encodeURIComponent(id);
-      flash(T.requestFailed, { label: T.requestMail, href: "mailto:" + MAIL + "?subject=microMAPS%20block%20request&body=" + body });
+      if (limited) {
+        flash(T.requestLimited);
+      } else {
+        flash(T.requestFailed, { label: T.requestGitHub, href: issueLink(id) });
+        $("flashLink").onclick = watchIssue;
+      }
       render();
       return;
     }
@@ -1183,6 +1209,7 @@
     const link = $("flashLink");
     const btn = $("flashAct");
     link.hidden = true;
+    link.onclick = null;
     btn.hidden = true;
     if (action && action.href) {
       link.href = action.href;

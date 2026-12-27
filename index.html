@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Optional project-owned HTTPS relay (docs/BLOCKS.md). Empty: use the GitHub queue. -->
+<meta name="micromaps-request-endpoint" content="">
 <meta name="theme-color" content="#ffffff">
 <meta name="description" content="Pick a block of map anywhere in the world for the microMAPS app on Garmin Instinct 3 Solar, and add a GPX route.">
 <title>microMAPS: maps and routes for Instinct 3 Solar</title>
@@ -56,7 +58,7 @@
 
       <div id="flash" class="plate" role="alert" hidden>
         <p id="flashText"></p>
-        <a id="flashLink" hidden></a>
+        <a id="flashLink" target="_blank" rel="noopener noreferrer" hidden></a>
         <button type="button" id="flashAct" hidden></button>
         <button type="button" id="flashClose" aria-label="Dismiss"><svg viewBox="0 0 7 7" width="14" height="14" aria-hidden="true"><path d="M0 0h2v1h1v1h1v-1h1v-1h2v2h-1v1h-1v1h1v1h1v2h-2v-1h-1v-1h-1v1h-1v1h-2v-2h1v-1h1v-1h-1v-1h-1z"/></svg></button>
       </div>
@@ -78,6 +80,7 @@
 
       <p id="stNote"></p>
       <button type="button" id="act" class="btn primary">Checking the list</button>
+      <a id="requestIssue" class="btn primary" target="_blank" rel="noopener noreferrer" hidden>Request via GitHub</a>
       <p id="live" class="sr" aria-live="polite"></p>
     </div>
 
@@ -200,7 +203,7 @@
         <details>
           <summary>Privacy</summary>
           <p>No account, no tracking. Your position and GPX files stay on your watch and in this browser.</p>
-          <p>Requested blocks are public, with no name attached. Like any website, the map, search and download services see your IP address.</p>
+          <p>Requested blocks are public. A GitHub issue also shows the GitHub username of the person requesting the block. Like any website, the map, search and download services see your IP address.</p>
         </details>
 
         <details>

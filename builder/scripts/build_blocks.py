@@ -7,8 +7,8 @@
     python3 scripts/build_blocks.py --notify /tmp/p.json     tell the page and the phones; stdlib only
     python3 scripts/build_blocks.py --linger 300 --repo .    wait for one more request, print its id
 
-The second form takes the ntfy queue, the queue saved in blocks/index.json, the ids on the
-command line and those in $BLOCK_IDS. It writes blocks/<id>/ and lists what it did in the
+The second form combines ntfy, optional GitHub issues, the queue saved in blocks/index.json,
+command-line ids and $BLOCK_IDS. It writes blocks/<id>/ and lists what it did in the
 --pending file, which stays outside the repository. blocks/index.json holds the commit of each
 block, so it is written afterwards by the third form (web/workflows/build-blocks.yml, published
 to the data repository). --poll prints the ids to build, or "-" when there is nothing to build
@@ -88,6 +88,45 @@ def read_queue(url=QUEUE):
         log("queue: %s" % ex)
         return []
     return parse_queue(body)
+
+
+# A second, durable submission path for static Pages. Read ONLY titles. Do not run a workflow for
+# each public issue, execute its text, or close/comment on issues. Both sources share choose().
+ISSUE_REPO = "yukij3/micromaps-data"
+ISSUE_PREFIX = "microMAPS block: "
+ISSUE_SCAN_LIMIT = 500  # 7 days x 40 attempts plus the 200-entry saved queue, rounded up
+
+
+def read_issue_queue():
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=QUEUE_DAYS))
+    search = '"microMAPS block" in:title created:>=' + since.strftime("%Y-%m-%dT%H:%M:%SZ") + " sort:created-desc"
+    try:
+        r = subprocess.run(["gh", "issue", "list", "--repo", ISSUE_REPO, "--state", "open",
+                            "--search", search, "--limit", str(ISSUE_SCAN_LIMIT), "--json", "title"],
+                           capture_output=True, check=True, timeout=20)
+        rows = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        log("GitHub request queue unavailable: " + type(ex).__name__)
+        return []
+    if not isinstance(rows, list):
+        log("GitHub request queue unavailable: invalid response")
+        return []
+    if len(rows) >= ISSUE_SCAN_LIMIT:
+        log("GitHub request scan reached its limit")
+    out = []
+    # Fetch newest first so old completed-but-open issues cannot hide a new submission.
+    # Inside this bounded slice, keep FIFO; existing saved requests already come first.
+    for row in reversed(rows[:ISSUE_SCAN_LIMIT]):
+        title = row.get("title") if isinstance(row, dict) else None
+        if not isinstance(title, str) or not title.startswith(ISSUE_PREFIX):
+            continue
+        bid = title[len(ISSUE_PREFIX):]
+        try:
+            blocks.parse(bid)
+        except ValueError:
+            continue  # even malformed public issue titles must not reach logs or the queue
+        out.append(bid)
+    return out
 
 
 def parse_queue(body):
@@ -496,6 +535,7 @@ def main(argv=None):
     ap.add_argument("--commit", help="short commit of the packs, with --apply")
     ap.add_argument("--notify", metavar="PENDING", help="send the notices of a --pending file")
     ap.add_argument("--linger", type=int, metavar="SECONDS", help="wait for a new request, then as --poll")
+    ap.add_argument("--github-issues", action="store_true", help="also read public block request issue titles via gh")
     ap.add_argument("--no-queue", action="store_true", help="only the ids given")
     ap.add_argument("--max-run", type=int, default=6, help="blocks per run")
     ap.add_argument("--max-day", type=int, default=40, help="blocks per UTC day")
@@ -528,6 +568,8 @@ def main(argv=None):
         texts = plan["q"]
     else:
         texts = explicit + (read_queue() if not a.no_queue else [])
+        if a.github_issues and not a.no_queue:
+            texts += read_issue_queue()
     if poll:
         # Failed blocks wait for the next run, not the next round of this one.
         defer = failed_today(index, day) if a.linger is not None else {}
