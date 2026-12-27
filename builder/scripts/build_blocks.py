@@ -90,6 +90,36 @@ def read_queue(url=QUEUE):
     return parse_queue(body)
 
 
+# Anonymous requests persist in the project's own Worker. Reads never dequeue; the published
+# index suppresses built/refused IDs, and the Worker keeps every accepted ID for seven days.
+RELAY_QUEUE = "https://micromaps-block-requests.trdimads.workers.dev/queue"
+RELAY_LIMIT = 960
+RELAY_BYTES = 32768
+
+
+def read_relay_queue():
+    req = urllib.request.Request(RELAY_QUEUE, headers={"User-Agent": fetch.UA})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = r.read(RELAY_BYTES + 1)
+        if len(body) > RELAY_BYTES:
+            raise ValueError("oversized relay queue")
+        doc = json.loads(body)
+        if not isinstance(doc, dict) or doc.get("v") != 1 or not isinstance(doc.get("ids"), list) or len(doc["ids"]) > RELAY_LIMIT:
+            raise ValueError("invalid relay queue")
+    except (OSError, ValueError) as ex:
+        log("relay queue unavailable: " + type(ex).__name__)
+        return []
+    out = []
+    for bid in doc["ids"]:
+        try:
+            blocks.parse(bid)
+        except ValueError:
+            continue
+        out.append(bid)
+    return out
+
+
 # A second, durable submission path for static Pages. Read ONLY titles. Do not run a workflow for
 # each public issue, execute its text, or close/comment on issues. Both sources share choose().
 ISSUE_REPO = "yukij3/micromaps-data"
@@ -229,7 +259,14 @@ def choose(texts, index, day, max_run, max_day, explicit=()):
 def unsaved(texts, index):
     """Waiting ids the index does not hold yet: reason enough to write it."""
     q = index.get("q") if isinstance(index.get("q"), dict) else {}
-    return [i for i in waiting(texts, index) if i not in q]
+    ids = waiting(texts, index)
+    now = int(time.time())
+    # The durable source can retain more IDs than the published queue. Do not trigger a
+    # save-only build round over and over when every slot is occupied by a live request.
+    occupied = sum(i in q and isinstance(q[i], int) and now - q[i] < QUEUE_DAYS * 86400 for i in ids)
+    if occupied >= MAX_QUEUE:
+        return []
+    return [i for i in ids if i not in q]
 
 
 def snapshot_date(doc):
@@ -535,6 +572,7 @@ def main(argv=None):
     ap.add_argument("--commit", help="short commit of the packs, with --apply")
     ap.add_argument("--notify", metavar="PENDING", help="send the notices of a --pending file")
     ap.add_argument("--linger", type=int, metavar="SECONDS", help="wait for a new request, then as --poll")
+    ap.add_argument("--relay-queue", action="store_true", help="read the project-owned anonymous request queue")
     ap.add_argument("--github-issues", action="store_true", help="also read public block request issue titles via gh")
     ap.add_argument("--no-queue", action="store_true", help="only the ids given")
     ap.add_argument("--max-run", type=int, default=6, help="blocks per run")
@@ -567,7 +605,9 @@ def main(argv=None):
             plan = json.load(f)
         texts = plan["q"]
     else:
-        texts = explicit + (read_queue() if not a.no_queue else [])
+        texts = explicit + (read_relay_queue() if a.relay_queue and not a.no_queue else [])
+        if not a.no_queue:
+            texts += read_queue()
         if a.github_issues and not a.no_queue:
             texts += read_issue_queue()
     if poll:
@@ -581,10 +621,15 @@ def main(argv=None):
 
         ids, save = select()
         if a.linger is not None and not a.no_queue and not (ids or save):
-            arrived = linger(a.linger, index)
+            arrived = linger(min(a.linger, 60) if a.relay_queue else a.linger, index)
             if arrived:
                 # Keep the stream event even if it is missing from the next poll.
                 texts.append(arrived)
+            # During an active build the old ntfy-only stream cannot wake on a direct
+            # request; cap its wait and read the durable queue before ending the round.
+            if a.relay_queue:
+                texts += read_relay_queue()
+            if arrived or a.relay_queue:
                 ids, save = select()
         if a.plan:
             # Keep ids over budget too, even when the only work this round is saving the queue.

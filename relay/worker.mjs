@@ -1,8 +1,9 @@
-// One bounded server-side publisher. No GitHub credentials or arbitrary upstream targets.
+// A bounded request queue, stored before acknowledgement. No outbound publishes or credentials.
 import { DurableObject } from "cloudflare:workers";
 import Blocks from "../blocks.js";
 const ORIGIN = "https://yukij3.github.io", TOPIC = "micromaps-blocks-v1";
-const MIN = 60000, DAY = 86400000;
+const MIN = 60000, DAY = 86400000, TTL = 7 * DAY;
+const MAX_QUEUE = 960; // at most eight UTC calendar days intersect any rolling seven days
 
 function reply(status, text = "", allow = true) {
   const headers = {"Content-Type": "text/plain", "Cache-Control": "no-store", "Vary": "Origin"};
@@ -29,8 +30,26 @@ async function body(req) {
   } finally { reader.releaseLock(); }
 }
 export default {
-  async fetch(req, env) {
-    if (new URL(req.url).pathname !== "/request") return reply(404, "", false);
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    if (url.pathname === "/queue" && !url.search) {
+      if (req.method !== "GET") return new Response(null, {status: 405, headers: {Allow: "GET", "Cache-Control": "no-store"}});
+      try {
+        // All anonymous reads at a given edge location share one key. Cache hits never call
+        // the Durable Object. No credentials, query parameters, source IP, or submitted times
+        // are returned. A cache miss that cannot be served fails honestly; it is not an empty queue.
+        const key = new Request(url.origin + "/queue");
+        const cache = caches.default;
+        const saved = await cache.match(key);
+        if (saved) return saved;
+        if (!(await env.SOURCE_LIMIT.limit({key: "queue-read"})).success) return reply(429, "", false);
+        const ids = await env.REQUESTS.getByName(TOPIC).list();
+        const response = Response.json({v: 1, ids}, {headers: {"Cache-Control": "public, max-age=20"}});
+        ctx.waitUntil(cache.put(key, response.clone()).catch(() => {}));
+        return response;
+      } catch { return reply(503, "", false); }
+    }
+    if (url.pathname !== "/request" || url.search) return reply(404, "", false);
     if (req.headers.get("Origin") !== ORIGIN) return reply(403, "", false);
     if (req.method === "OPTIONS") return reply(204);
     if (req.method !== "POST") return reply(405);
@@ -43,8 +62,13 @@ export default {
       const id = await body(req);
       if (id === null) return reply(413);
       if (!Blocks.parse(id)) return reply(400);
-      const code = await env.REQUESTS.getByName(TOPIC).enqueue(id);
-      return reply(code, code === 202 ? id : "");
+      const result = await env.REQUESTS.getByName(TOPIC).enqueue(id);
+      const response = reply(result.code, result.code === 202 ? id : "");
+      if (result.code === 202) {
+        response.headers.set("X-Queue-Expires", String(result.expires));
+        response.headers.set("Access-Control-Expose-Headers", "X-Queue-Expires");
+      }
+      return response;
     } catch { return reply(503); }
   }
 };
@@ -54,8 +78,9 @@ export class RequestGate extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS budget (period TEXT PRIMARY KEY, window INTEGER NOT NULL, n INTEGER NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
-    this.inFlight = new Map();
+    // Previous version used receipts for ntfy; keep its schema unchanged on upgrades.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS queue (id TEXT PRIMARY KEY, created_ms INTEGER NOT NULL)");
+    this.storage = ctx.storage;
   }
   used(period, window) {
     return this.sql.exec("SELECT n FROM budget WHERE period=? AND window=?", period, window).toArray()[0]?.n || 0;
@@ -63,33 +88,24 @@ export class RequestGate extends DurableObject {
   debit(period, window, n) {
     this.sql.exec("INSERT OR REPLACE INTO budget (period, window, n) VALUES (?, ?, ?)", period, window, n + 1);
   }
-  async enqueue(id) {
-    if (!Blocks.parse(id)) return 400;
+  enqueue(id) {
+    if (!Blocks.parse(id)) return {code: 400};
     const now = Date.now(), minute = Math.floor(now / MIN), day = Math.floor(now / DAY);
-    if (this.sql.exec("SELECT id FROM receipts WHERE id=? AND expires>?", id, now).toArray().length) return 202;
-    if (this.inFlight.has(id)) return this.inFlight.get(id);
-    // No await between reading and debiting in this single object. The caps survive eviction,
-    // limit failed attempts too, and are independent of Workers' approximate per-location bound.
-    const m = this.used("minute", minute), d = this.used("utc-day", day);
-    if (m >= 30 || d >= 120) return 429;
-    this.debit("minute", minute, m); this.debit("utc-day", day, d);
-    this.sql.exec("DELETE FROM receipts WHERE expires<=?", now);
-    const job = this.publish(id);
-    this.inFlight.set(id, job);
-    try { return await job; } finally { this.inFlight.delete(id); }
+    return this.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM queue WHERE created_ms<=?", now - TTL);
+      const existing = this.sql.exec("SELECT created_ms FROM queue WHERE id=?", id).toArray()[0];
+      if (existing) return {code: 202, expires: existing.created_ms + TTL};
+      const m = this.used("minute", minute), d = this.used("utc-day", day);
+      if (m >= 30 || d >= 120 || this.sql.exec("SELECT COUNT(*) AS n FROM queue").one().n >= MAX_QUEUE) return {code: 429};
+      this.debit("minute", minute, m); this.debit("utc-day", day, d);
+      this.sql.exec("INSERT INTO queue VALUES (?, ?)", id, now);
+      return {code: 202, expires: now + TTL}; // DO output gate waits for committed persistence.
+    });
   }
-  async publish(id) {
-    try {
-      const r = await fetch("https://ntfy.sh/" + TOPIC, {
-        method: "POST", body: id, headers: {"Content-Type": "text/plain"},
-        redirect: "manual", signal: AbortSignal.timeout(7000)
-      });
-      if (r.status === 429) return 429;
-      if (!r.ok) return 502;
-      const event = await r.json();
-      if (event.event !== "message" || event.topic !== TOPIC || event.message !== id) return 502;
-      this.sql.exec("INSERT OR REPLACE INTO receipts VALUES (?,?)", id, Date.now() + 10 * MIN);
-      return 202;
-    } catch { return 502; }
+  list() {
+    // Repeatable, read-only, bounded snapshot. The consumer never deletes an item merely
+    // because it polled; its persistent map index handles successful/refused IDs.
+    return this.sql.exec("SELECT id FROM queue WHERE created_ms>? ORDER BY created_ms, id LIMIT ?", Date.now() - TTL, MAX_QUEUE)
+      .toArray().map(row => row.id);
   }
 }

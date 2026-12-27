@@ -46,7 +46,7 @@ jobs:
     env:
       # read by the script itself: the input never goes through a shell
       BLOCK_IDS: ${{ github.event.inputs.ids }}
-      LIMITS: --max-run 8 --max-day 40 --github-issues
+      LIMITS: --max-run 8 --max-day 40 --github-issues --relay-queue
     steps:
       - uses: actions/checkout@v7
 

@@ -81,7 +81,8 @@
   const RECHECK_MS = 120000;
   const RETURN_GAP_MS = 20000;
   const SLOW_MS = 90 * 60000;
-  const REQUEST_LIFE_MS = 13 * 3600000;   // ntfy keeps a message 12 h, after that the list says if it still waits
+  const REQUEST_LIFE_MS = 13 * 3600000;   // legacy ntfy requests (12 h + margin)
+  const DIRECT_LIFE_MS = 7 * 24 * 3600000; // maximum retention of the direct request queue
   const STARTED_MS = 10 * 60000;          // a build that began this long ago is over, one way or another
   const FAILED_MS = 6 * 3600000;
   const NUDGE_GAP_MS = 10000;             // GitHub Pages may serve the new list a little after the builder says so
@@ -249,6 +250,7 @@
   let open = false;
   let wide = wideQuery.matches;
   let requests = store.get("mm.requests", {});
+  let queueExpires = store.get("mm.queueExpires", {});
   let live = null;          // EventSource on the status topic, open while a request waits
   const started = {};       // id: when the builder said it took the block
   const failed = {};        // id: when the builder said a try failed
@@ -259,8 +261,10 @@
   let frameHigh = 0;
   let frameState = "checking";
 
-  // a request waits while ntfy still holds it, and after that while the builder's saved queue does
-  const waits = id => Date.now() - requests[id] < REQUEST_LIFE_MS || !!(index && index.q[id]);
+  // A direct receipt includes its exact queue deadline, even for an ID previously requested.
+  // Older local ntfy receipts retain their shorter lifetime; the builder's index can extend either.
+  const expires = id => queueExpires[id] || requests[id] + REQUEST_LIFE_MS;
+  const waits = id => Date.now() < expires(id) || !!(index && index.q[id]);
   const hasWaiting = () => Object.keys(requests).some(waits);
   const isStarted = id => started[id] && Date.now() - started[id] < STARTED_MS;
   // a notice from a tab in the background: desktop browsers only, a phone puts the tab to sleep
@@ -285,7 +289,7 @@
       }
     }
     const asked = requests[id];
-    if ((asked && Date.now() - asked < REQUEST_LIFE_MS) || (index && index.q[id]) || askedByOthers(id)) {
+    if ((asked && Date.now() < expires(id)) || (index && index.q[id]) || askedByOthers(id)) {
       return "building";
     }
     if (index) {
@@ -353,7 +357,7 @@
     const st = stateOf(id);
     const lowZoom = map.getZoom() < PICK_ZOOM;
     const asked = requests[id];
-    const old = st === "notbuilt" && asked && Date.now() - asked >= REQUEST_LIFE_MS;
+    const old = st === "notbuilt" && asked && Date.now() >= expires(id);
     // "building" is the state from the request on; the word says so only once the builder has begun
     const word = st === "building" && !isStarted(id) ? "queued" : st;
     let meta = id;
@@ -1000,17 +1004,20 @@
       const done = index.b[id] ? "ready" : index.x[id];
       if (done) {
         delete requests[id];
+        delete queueExpires[id];
         const text = done === "ready" ? fill(T.requestReady, { id }) : fill(T.requestRefused, { id, why: T.why[done] || done });
         notice(id, text);
         if (!told && id !== cur) {
           told = true;
           flash(text, { label: T.show, run: () => select(id) });
         }
-      } else if (Date.now() - requests[id] > 7 * 24 * 3600000) {
+      } else if (Date.now() - requests[id] > DIRECT_LIFE_MS) {
         delete requests[id];
+        delete queueExpires[id];
       }
     }
     store.set("mm.requests", requests);
+    store.set("mm.queueExpires", queueExpires);
     renderRequests();
   }
 
@@ -1174,12 +1181,14 @@
     sending = true;
     $("flash").hidden = true;
     render();
-    let accepted = false, limited = false;
+    let accepted = false, limited = false, deadline = 0;
     try {
       const r = await timedFetch(REQUEST_ENDPOINT, { method: "POST", body: id, credentials: "omit",
         redirect: "error", referrerPolicy: "no-referrer" });
       limited = r.status === 429;
       accepted = r.status === 202 && await r.text() === id;
+      const expiration = Number(r.headers.get("X-Queue-Expires"));
+      if (accepted && Number.isFinite(expiration) && expiration > Date.now() && expiration <= Date.now() + DIRECT_LIFE_MS + 60000) deadline = expiration;
     } catch (e) {
       // A timeout does not tell us whether the queue received the request.
     }
@@ -1195,7 +1204,10 @@
       return;
     }
     requests[id] = Date.now();
+    if (deadline) queueExpires[id] = deadline;
+    else delete queueExpires[id];
     store.set("mm.requests", requests);
+    store.set("mm.queueExpires", queueExpires);
     delete failed[id];
     render();
     renderRequests();

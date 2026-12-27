@@ -55,7 +55,14 @@ const root = path.resolve(__dirname,"..");
           if (mode==="relay") {
             await page.waitForFunction(bid=>JSON.parse(localStorage.getItem("mm.requests")||"{}")[bid],ID);
             assert.ok((await saved())[ID]); assert.equal(posted,1);
-            assert.equal(relay.calls.length,1); assert.equal(relay.calls[0][2],ID);
+            assert.equal(relay.calls.length,0);
+            const snapshot=await relay.get(); assert.equal(snapshot.status,200);
+            assert.deepEqual(await snapshot.json(),{v:1,ids:[ID]});
+            // A stored direct receipt remains acknowledged past legacy ntfy's 13-hour lifetime.
+            await page.evaluate(id=>{const r=JSON.parse(localStorage.getItem("mm.requests"));r[id]=Date.now()-14*3600000;localStorage.setItem("mm.requests",JSON.stringify(r));},ID);
+            await page.reload({waitUntil:"domcontentloaded"});
+            await page.waitForFunction(()=>document.querySelector("#stWord").textContent==="Requested");
+            assert.equal(posted,1);
           } else {
             await page.locator("#flash:not([hidden])").waitFor();
             assert.equal((await saved())[ID],undefined); assert.equal(posted,1);
