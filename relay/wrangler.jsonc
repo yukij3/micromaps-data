@@ -1,0 +1,13 @@
+{
+  "name": "micromaps-block-requests",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "ratelimits": [
+    {"name": "SOURCE_LIMIT", "namespace_id": "631792", "simple": {"limit": 6, "period": 60}}
+  ],
+  "durable_objects": {"bindings": [{"name": "REQUESTS", "class_name": "RequestGate"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["RequestGate"]}]
+}

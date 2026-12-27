@@ -1,6 +1,6 @@
 # Builds the map blocks people asked for and keeps them in this repository (BLOCKS in FORMAT.md,
 # docs/BLOCKS.md upstream). An empty queue ends right after the poll, which needs nothing but the
-# stock python3 of the runner. No secrets: GITHUB_TOKEN pushes, ntfy.sh takes the notices as it is.
+# stock python3 and gh of the runner. No secrets: GITHUB_TOKEN pushes, ntfy.sh takes the notices as it is.
 #
 # The clock. GitHub fires a schedule in this repository once in four to ten hours, whatever the
 # cron line says, so the job keeps its own time: the last step of a run starts the next one, and
@@ -31,6 +31,7 @@ concurrency:
 permissions:
   contents: write
   pages: write
+  issues: read  # poll public request titles; never run a job per issue
   # to start the next run
   actions: write
 
@@ -45,12 +46,14 @@ jobs:
     env:
       # read by the script itself: the input never goes through a shell
       BLOCK_IDS: ${{ github.event.inputs.ids }}
-      LIMITS: --max-run 8 --max-day 40
+      LIMITS: --max-run 8 --max-day 40 --github-issues
     steps:
       - uses: actions/checkout@v7
 
       - name: Poll the queue
         id: poll
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # on its own line: inside echo a crash would read as an empty queue
           ids=$(python3 builder/scripts/build_blocks.py --poll --repo . --plan "$RUNNER_TEMP/plan.json" $LIMITS)
