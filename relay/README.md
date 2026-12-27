@@ -29,7 +29,7 @@ access, user account or general-purpose proxy endpoint.
    workers.dev address actually printed. Check `OPTIONS /request` with
    `Origin: https://yukij3.github.io`: expect 204 and that exact allow-origin header. A
    different origin must get 403. These checks do not request a map.
-4. In the canonical `web/index.html`, set the empty `micromaps-request-endpoint` meta content to
+4. In the canonical `web/index.html`, set the `micromaps-request-endpoint` meta content to
    `https://<actual-worker-host>/request`, then export and publish the page. Do not put a
    placeholder or unavailable endpoint there. To roll back, empty the setting. Confirm the
    full path with one authorised missing test block after deployment; a 202 is an upstream
@@ -39,7 +39,8 @@ The [edge per-source rate limiter](https://developers.cloudflare.com/workers/run
 is approximate: six per minute **per location**. It is not the global safety control. All
 locations share one SQLite-backed gate: at most 30 upstream attempts per minute and 120 per UTC
 day, including failed attempts; successful repeats within ten minutes are coalesced by ID.
-The relay refuses oversized payloads, off-grid IDs and foreign origins; CORS is not authentication.
+A 50 ms per-invocation CPU limit is configured; it does not cap billable public invocations on
+a Workers Paid account. The relay refuses oversized payloads, off-grid IDs and foreign origins; CORS is not authentication.
 It forwards no client-supplied headers. There is a seven-second upstream deadline. The existing
 builder still applies all deduplication, queue, retry and build budgets (8 per round / 40 per
 UTC day). During outages or exhausted budgets, a request can wait; a rate limit is not an invitation

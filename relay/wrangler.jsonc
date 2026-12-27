@@ -4,6 +4,7 @@
   "compatibility_date": "2026-01-01",
   "workers_dev": true,
   "preview_urls": false,
+  "limits": {"cpu_ms": 50},
   "observability": {"enabled": false},
   "ratelimits": [
     {"name": "SOURCE_LIMIT", "namespace_id": "631792", "simple": {"limit": 6, "period": 60}}

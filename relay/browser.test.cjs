@@ -33,8 +33,8 @@ const root = path.resolve(__dirname,"..");
           if (!/^[a-z0-9._/-]+$/i.test(file) || file.split("/").includes("..")) return route.abort();
           const base=mode==="before" && ["index.html","app.js"].includes(file) ? process.env.BEFORE_REQUEST_UI : root;
           if (!fs.existsSync(path.join(base,file))) return route.fulfill({status:404,body:""});
-          if (file==="index.html" && !["pages","before"].includes(mode)) {
-            const html=fs.readFileSync(path.join(base,file),"utf8").replace('name="micromaps-request-endpoint" content=""','name="micromaps-request-endpoint" content="'+ENDPOINT+'"');
+          if (file==="index.html" && mode!=="before") {
+            const html=fs.readFileSync(path.join(base,file),"utf8").replace(/name="micromaps-request-endpoint" content="[^"]*"/,'name="micromaps-request-endpoint" content="'+(mode==="pages"?"":ENDPOINT)+'"');
             return route.fulfill({contentType:"text/html",body:html});
           }
           return route.fulfill({path:path.join(base,file)});
